@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+    <meta charset="UTF-8">
+    <title>fc_carradio player</title>
+    <!--
+        Strona-posrednik dla fc_carradio. Wrzuc ten plik na dowolny hosting https (np. GitHub Pages)
+        i wpisz jego adres w Config.YouTube.proxyUrl. YouTube widzi wtedy normalna strone www
+        zamiast cfx-nui-..., wiec nie zwraca bledu 150 dla zwyklych filmow z muzyka.
+    -->
+    <style>html, body { margin: 0; background: #000; overflow: hidden; }</style>
+</head>
+<body>
+    <div id="p"></div>
+    <script>
+        const q = new URLSearchParams(location.search);
+        const ALLOWED = ['playVideo', 'pauseVideo', 'stopVideo', 'seekTo', 'setVolume', 'mute', 'unMute', 'loadVideoById'];
+        let player = null;
+
+        function send(m) { m.fccr = 1; try { window.parent.postMessage(m, '*'); } catch (e) {} }
+        function info() {
+            if (!player || !player.getPlayerState) return {};
+            const d = player.getVideoData ? (player.getVideoData() || {}) : {};
+            return { state: player.getPlayerState(), t: player.getCurrentTime(), d: player.getDuration(),
+                     vol: player.getVolume(), muted: player.isMuted(), title: d.title };
+        }
+
+        window.onYouTubeIframeAPIReady = () => {
+            player = new YT.Player('p', {
+                width: 200, height: 200,
+                videoId: q.get('v'),
+                playerVars: {
+                    autoplay: 1, controls: 0, disablekb: 1, fs: 0, iv_load_policy: 3, rel: 0, playsinline: 1,
+                    start: parseInt(q.get('start') || '0', 10) || 0,
+                },
+                events: {
+                    onReady: () => { try { player.unMute(); player.setVolume(0); } catch (e) {} send(Object.assign({ ev: 'ready' }, info())); },
+                    onStateChange: (e) => send(Object.assign({ ev: 'state', data: e.data }, info())),
+                    onError: (e) => send({ ev: 'error', data: e.data }),
+                },
+            });
+            setInterval(() => { if (player && player.getPlayerState) send(Object.assign({ ev: 'tick' }, info())); }, 1000);
+        };
+
+        window.addEventListener('message', (e) => {
+            if (e.source !== window.parent) return;
+            const m = e.data;
+            if (!m || m.fccr !== 1 || !player || !ALLOWED.includes(m.cmd) || typeof player[m.cmd] !== 'function') return;
+            try { player[m.cmd](...(Array.isArray(m.args) ? m.args : [])); } catch (err) {}
+        });
+    </script>
+    <script src="https://www.youtube.com/iframe_api"></script>
+</body>
+</html>
