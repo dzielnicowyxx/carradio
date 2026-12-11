@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+    <meta charset="UTF-8">
+    <title>fc_tv screen</title>
+    <!--
+        Ekran telewizora dla zasobu fc_tv (FiveM). Ta strona jest ladowana w grze jako DUI
+        i rysowana na ekranie propa TV. Musi lezec na prawdziwej domenie https (np. GitHub Pages),
+        bo YouTube blokuje osadzanie (blad 150) na stronach cfx-nui-*.
+        Sterowanie: wiadomosci z gry (SendDuiMessage) -> window 'message'.
+    -->
+    <style>
+        html, body { margin: 0; width: 100%; height: 100%; background: #000; overflow: hidden; font-family: 'Segoe UI', Arial, sans-serif; color: #fff; }
+        #yt, #yt iframe, video { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #000; }
+        video { object-fit: contain; }
+        .hide { display: none !important; }
+        #osd { position: absolute; left: 0; right: 0; bottom: 0; padding: 22px 34px; background: linear-gradient(transparent, rgba(0,0,0,.85));
+               font-size: 30px; font-weight: 600; letter-spacing: .5px; transition: opacity .6s; opacity: 0; }
+        #osd small { display: block; font-size: 18px; font-weight: 400; opacity: .7; text-transform: uppercase; letter-spacing: 3px; margin-bottom: 6px; }
+        #osd.show { opacity: 1; }
+        #msg { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center;
+               background: #000; font-size: 34px; padding: 60px; box-sizing: border-box; }
+        #msg .sub { font-size: 20px; opacity: .6; margin-top: 14px; }
+        #audio { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: #050505; }
+        #audio .note { font-size: 120px; line-height: 1; }
+        #audio .t { font-size: 32px; margin-top: 24px; max-width: 85%; text-align: center; }
+        #bars { display: flex; gap: 8px; height: 60px; align-items: flex-end; margin-top: 30px; }
+        #bars i { width: 12px; background: #fff; animation: b 1s infinite ease-in-out; }
+        #bars i:nth-child(2) { animation-delay: .2s } #bars i:nth-child(3) { animation-delay: .4s } #bars i:nth-child(4) { animation-delay: .1s } #bars i:nth-child(5) { animation-delay: .3s }
+        @keyframes b { 0%,100% { height: 15% } 50% { height: 100% } }
+    </style>
+</head>
+<body>
+    <div id="yt"></div>
+    <video id="v" class="hide" playsinline></video>
+    <div id="audio" class="hide"><div class="note">&#9835;</div><div class="t" id="audioTitle"></div><div id="bars"><i></i><i></i><i></i><i></i><i></i></div></div>
+    <div id="msg" class="hide"><div id="msgText"></div><div class="sub" id="msgSub"></div></div>
+    <div id="osd"><small id="osdKind">Teraz</small><span id="osdTitle"></span></div>
+
+    <script>
+    (() => {
+        const $ = (id) => document.getElementById(id);
+        const video = $('v');
+        let ytApi = false, ytApiLoading = false, yt = null, ytReady = false, ytPending = null;
+        let hlsLib = null, hls = null;
+        let cur = null;          // { key, kind, id, url, title, paused }
+        let base = { pos: 0, at: 0, paused: false };
+        let volume = 0;
+        let osdTimer = null;
+
+        const expected = () => base.paused ? base.pos : base.pos + (performance.now() - base.at) / 1000;
+
+        function showMsg(text, sub) { $('msgText').textContent = text || ''; $('msgSub').textContent = sub || ''; $('msg').classList.toggle('hide', !text); }
+        function osd(title, kind) {
+            if (!title) return;
+            $('osdTitle').textContent = title; $('osdKind').textContent = kind || 'Teraz';
+            $('osd').classList.add('show'); clearTimeout(osdTimer);
+            osdTimer = setTimeout(() => $('osd').classList.remove('show'), 6000);
+        }
+
+        // ================= YouTube =================
+        function loadYtApi() {
+            if (ytApi || ytApiLoading) return;
+            ytApiLoading = true;
+            window.onYouTubeIframeAPIReady = () => { ytApi = true; if (ytPending) { const p = ytPending; ytPending = null; startYt(p.id, p.pos); } };
+            const s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; document.head.appendChild(s);
+        }
+
+        function ytVol() {
+            if (!yt || !ytReady) return;
+            try {
+                yt.setVolume(volume);
+                if (volume > 0 && yt.isMuted()) yt.unMute();
+            } catch (e) {}
+        }
+
+        function startYt(id, pos) {
+            if (!ytApi) { ytPending = { id, pos }; loadYtApi(); return; }
+            $('yt').classList.remove('hide');
+            if (yt && ytReady) {
+                yt.loadVideoById({ videoId: id, startSeconds: Math.max(0, pos) });
+                ytVol();
+                return;
+            }
+            if (yt) { ytPending = { id, pos }; return; }
+            yt = new YT.Player('yt', {
+                width: '100%', height: '100%', videoId: id,
+                playerVars: { autoplay: 1, controls: 0, disablekb: 1, fs: 0, iv_load_policy: 3, rel: 0, playsinline: 1, modestbranding: 1, start: Math.floor(Math.max(0, pos)) },
+                events: {
+                    onReady: () => {
+                        ytReady = true;
+                        try { yt.unMute(); } catch (e) {}
+                        ytVol();
+                        if (ytPending) { const p = ytPending; ytPending = null; yt.loadVideoById({ videoId: p.id, startSeconds: p.pos }); }
+                        else if (cur && cur.kind === 'yt') { try { yt.seekTo(expected(), true); if (cur.paused) yt.pauseVideo(); else yt.playVideo(); } catch (e) {} }
+                    },
+                    onStateChange: (e) => {
+                        if (e.data === 1) { showMsg(''); ytVol(); if (cur && cur.paused) yt.pauseVideo(); }
+                    },
+                    onError: (e) => {
+                        const c = e.data;
+                        if (c === 101 || c === 150) showMsg('Autor zablokowal odtwarzanie tego filmu poza YouTube', 'Wybierz inny film (blad ' + c + ')');
+                        else if (c === 100) showMsg('Film nie istnieje albo jest prywatny', 'blad 100');
+                        else if (c === 5) showMsg('Tego filmu nie da sie odtworzyc w grze', 'blad 5 (format)');
+                        else showMsg('Blad odtwarzacza YouTube', 'kod ' + c);
+                    },
+                },
+            });
+        }
+
+        function stopYt() {
+            ytPending = null;
+            if (yt && ytReady) { try { yt.stopVideo(); } catch (e) {} }
+            $('yt').classList.add('hide');
+        }
+
+        // ================= plik / stream =================
+        function loadHls(cb) {
+            if (hlsLib) return cb();
+            const s = document.createElement('script'); s.src = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js';
+            s.onload = () => { hlsLib = window.Hls; cb(); };
+            s.onerror = () => showMsg('Nie mozna zaladowac odtwarzacza HLS');
+            document.head.appendChild(s);
+        }
+
+        function startFile(url, pos, audioOnly, title) {
+            stopFile();
+            video.classList.remove('hide');
+            $('audio').classList.toggle('hide', !audioOnly);
+            $('audioTitle').textContent = title || '';
+            const go = () => {
+                video.volume = volume / 100;
+                video.muted = false;
+                const seek = () => { if (isFinite(video.duration) && pos > 0) video.currentTime = Math.min(pos, video.duration - 0.5); if (!base.paused) video.play().catch(() => { video.muted = true; video.play().catch(() => {}); }); };
+                if (video.readyState >= 1) seek(); else video.addEventListener('loadedmetadata', seek, { once: true });
+            };
+            if (/\.m3u8(\?|$)/i.test(url) && !video.canPlayType('application/vnd.apple.mpegurl')) {
+                loadHls(() => {
+                    if (!hlsLib || !hlsLib.isSupported()) return showMsg('Stream HLS nieobslugiwany');
+                    hls = new hlsLib(); hls.loadSource(url); hls.attachMedia(video); go();
+                });
+            } else { video.src = url; go(); }
+        }
+
+        function stopFile() {
+            if (hls) { try { hls.destroy(); } catch (e) {} hls = null; }
+            video.pause(); video.removeAttribute('src'); try { video.load(); } catch (e) {}
+            video.classList.add('hide'); $('audio').classList.add('hide');
+        }
+        video.addEventListener('error', () => { if (cur && cur.kind === 'file' && video.getAttribute('src')) showMsg('Nie mozna odtworzyc linku', 'sprawdz czy plik jest dostepny przez https'); });
+        video.addEventListener('playing', () => { showMsg(''); if (video.muted && volume > 0) video.muted = false; });
+
+        // ================= sterowanie =================
+        function stopAll() { stopYt(); stopFile(); cur = null; showMsg(''); $('osd').classList.remove('show'); }
+
+        function applyState(m) {
+            base = { pos: Number(m.pos) || 0, at: performance.now(), paused: !!m.paused };
+            if (typeof m.vol === 'number') volume = Math.max(0, Math.min(100, m.vol));
+            if (!cur || cur.key !== m.key) {
+                stopAll();
+                cur = { key: m.key, kind: m.kind, id: m.id, url: m.url, title: m.title, paused: !!m.paused };
+                if (m.kind === 'yt') { showMsg('Ladowanie...'); startYt(m.id, expected()); }
+                else { const audio = /\.(mp3|ogg|wav|aac|m4a|flac|opus)(\?|$)/i.test(m.url || '') || m.audio; startFile(m.url, expected(), audio, m.title); }
+                osd(m.title, m.paused ? 'Pauza' : 'Teraz');
+                return;
+            }
+            if (cur.title !== m.title && m.title) { cur.title = m.title; osd(m.title); }
+            const pausedChanged = cur.paused !== !!m.paused;
+            cur.paused = !!m.paused;
+            check(pausedChanged);
+        }
+
+        // korekta rozjazdu: gra pilnuje czasu serwera, strona tylko sie do niego dociaga
+        function check(force) {
+            if (!cur) return;
+            const exp = expected();
+            const tol = force ? 0.75 : 2.5;
+            if (cur.kind === 'yt') {
+                if (!yt || !ytReady || !yt.getPlayerState) return;
+                ytVol();
+                const st = yt.getPlayerState(), t = yt.getCurrentTime(), d = yt.getDuration();
+                if (cur.paused) { if (st === 1 || st === 3) yt.pauseVideo(); if (Math.abs(t - exp) > 1) yt.seekTo(exp, true); return; }
+                if (d > 0 && exp >= d - 0.5) return; // koniec - serwer przelaczy dalej
+                if (Math.abs(t - exp) > tol) yt.seekTo(exp, true);
+                if (st === 2 || st === 5 || st === -1) yt.playVideo();
+            } else {
+                video.volume = volume / 100;
+                if (volume > 0 && video.muted) video.muted = false;
+                if (cur.paused) { if (!video.paused) video.pause(); return; }
+                if (isFinite(video.duration) && video.duration > 0) {
+                    if (exp < video.duration - 0.5 && Math.abs(video.currentTime - exp) > tol) video.currentTime = exp;
+                }
+                if (video.paused && video.readyState >= 2) video.play().catch(() => {});
+            }
+        }
+        setInterval(() => check(false), 2000);
+
+        function setVolume(v) {
+            volume = Math.max(0, Math.min(100, Number(v) || 0));
+            if (cur && cur.kind === 'yt') ytVol();
+            else { video.volume = volume / 100; if (volume > 0 && video.muted) video.muted = false; }
+        }
+
+        window.addEventListener('message', (e) => {
+            let m = e.data;
+            if (typeof m === 'string') { try { m = JSON.parse(m); } catch (err) { return; } }
+            if (!m || m.fctv !== 1) return;
+            if (m.t === 'state') applyState(m);
+            else if (m.t === 'vol') setVolume(m.v);
+            else if (m.t === 'stop') stopAll();
+        });
+
+        loadYtApi(); // wczytaj API od razu, zeby pierwszy film startowal szybciej
+    })();
+    </script>
+</body>
+</html>
